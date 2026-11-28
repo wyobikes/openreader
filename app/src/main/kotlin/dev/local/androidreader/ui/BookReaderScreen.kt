@@ -2,8 +2,6 @@ package dev.local.androidreader.ui
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
-import android.view.GestureDetector
-import android.view.MotionEvent
 import android.view.ViewGroup
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -68,10 +66,12 @@ import androidx.compose.ui.viewinterop.AndroidView
 import dev.local.androidreader.ReaderApp
 import dev.local.androidreader.epub.BookHtml
 import dev.local.androidreader.epub.EpubBook
+import dev.local.androidreader.reader.PageTurns
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayInputStream
 import java.io.File
+import java.io.SequenceInputStream
 import kotlin.math.roundToInt
 
 private sealed interface BookState {
@@ -83,10 +83,11 @@ private sealed interface BookState {
 }
 
 /**
- * Reads an EPUB one section at a time, as scrolling text, in full screen.
+ * Reads an EPUB a page at a time, in full screen.
  *
- * Follows the conventions shared by established readers: tap the middle of the page to show or
- * hide the controls, tap the left or right side to move back or forward a screenful.
+ * Follows the conventions shared by established readers: swipe, or tap the left or right side,
+ * to turn the page; tap the middle to show or hide the controls. Reaching the end of a section
+ * carries on into the next one.
  */
 @Composable
 fun BookReaderScreen(path: String, onBack: () -> Unit) {
@@ -123,8 +124,10 @@ fun BookReaderScreen(path: String, onBack: () -> Unit) {
       var section by rememberSaveable { mutableIntStateOf(saved.lastPage.coerceIn(0, book.chapters.size - 1)) }
       var textZoom by rememberSaveable { mutableIntStateOf(app.library.bookTextZoom) }
       var showContents by remember { mutableStateOf(false) }
-      // How far down the section the reader is, 0 to 1.
+      // How far through the section the reader is, 0 to 1.
       var scroll by remember { mutableFloatStateOf(if (section == saved.lastPage) saved.scroll else 0f) }
+      // The page showing within the section (from 0) and how many pages the section has.
+      var pageInfo by remember { mutableStateOf(0 to 1) }
       // Where to land when a section loads: the saved place on opening, the end when paging backwards.
       val landing = remember { mutableFloatStateOf(scroll) }
 
@@ -152,7 +155,10 @@ fun BookReaderScreen(path: String, onBack: () -> Unit) {
           textZoom = textZoom,
           landing = landing,
           onSection = { section = it },
-          onScroll = { scroll = it },
+          onPage = { page, count ->
+            pageInfo = page to count
+            scroll = PageTurns.fraction(page, count)
+          },
           onCentreTap = { showControls = !showControls },
           onPastEnd = { goTo(section + 1) },
           onPastStart = { goTo(section - 1, atEnd = true) },
@@ -162,7 +168,7 @@ fun BookReaderScreen(path: String, onBack: () -> Unit) {
         // A faint position marker stays visible while reading.
         if (!showControls) {
           Text(
-            "${section + 1} / ${book.chapters.size} · ${(scroll * 100).roundToInt()}%",
+            "${section + 1} / ${book.chapters.size} · page ${pageInfo.first + 1} of ${pageInfo.second}",
             modifier =
               Modifier.align(Alignment.BottomCenter).windowInsetsPadding(WindowInsets.navigationBars).padding(bottom = 4.dp),
             style = MaterialTheme.typography.labelSmall,
@@ -221,7 +227,7 @@ fun BookReaderScreen(path: String, onBack: () -> Unit) {
               ) {
                 TextButton(enabled = section > 0, onClick = { goTo(section - 1) }) { Text("Previous") }
                 Text(
-                  "Section ${section + 1} of ${book.chapters.size} · ${(scroll * 100).roundToInt()}%",
+                  "Section ${section + 1} of ${book.chapters.size} · page ${pageInfo.first + 1} of ${pageInfo.second}",
                   modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
                   style = MaterialTheme.typography.labelLarge,
                   color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -267,13 +273,12 @@ fun BookReaderScreen(path: String, onBack: () -> Unit) {
 }
 
 /**
- * The web view showing one section. The book's files are served from inside the archive under a
- * made-up address; scripts and all network access are switched off, so a book cannot run code
- * or contact anything.
+ * The web view showing one section as pages. The book's files are served from inside the archive
+ * under a made-up address; scripts and all network access are switched off, so a book cannot run
+ * code or contact anything. Page turning is done by [PagedWebView] and the injected styles alone.
  */
-// Scripts stay off (the annotation is for the explicit `false`). The touch listener only watches
-// for taps and never consumes them, so the view's own click and scroll handling is untouched.
-@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+// Scripts stay off (the annotation is for the explicit `false`).
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun BookPage(
   book: EpubBook,
@@ -281,7 +286,7 @@ private fun BookPage(
   textZoom: Int,
   landing: androidx.compose.runtime.MutableFloatState,
   onSection: (Int) -> Unit,
-  onScroll: (Float) -> Unit,
+  onPage: (page: Int, count: Int) -> Unit,
   onCentreTap: () -> Unit,
   onPastEnd: () -> Unit,
   onPastStart: () -> Unit,
@@ -299,7 +304,7 @@ private fun BookPage(
   // What the view is showing, so that following a link inside the book does not trigger a reload.
   val shown = remember { mutableStateOf<String?>(null) }
   val currentOnSection by rememberUpdatedState(onSection)
-  val currentOnScroll by rememberUpdatedState(onScroll)
+  val currentOnPage by rememberUpdatedState(onPage)
   val currentOnCentreTap by rememberUpdatedState(onCentreTap)
   val currentOnPastEnd by rememberUpdatedState(onPastEnd)
   val currentOnPastStart by rememberUpdatedState(onPastStart)
@@ -307,11 +312,16 @@ private fun BookPage(
   AndroidView(
     modifier = modifier,
     factory = { context ->
-      WebView(context).apply {
+      PagedWebView(context).apply {
         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         settings.javaScriptEnabled = false
         settings.blockNetworkLoads = true
         settings.denyLocalAccess()
+        // "this." because the enclosing function has parameters of the same names.
+        this.onPage = { page, count -> currentOnPage(page, count) }
+        this.onCentreTap = { currentOnCentreTap() }
+        this.onPastEnd = { currentOnPastEnd() }
+        this.onPastStart = { currentOnPastStart() }
 
         webViewClient =
           object : WebViewClient() {
@@ -320,12 +330,17 @@ private fun BookPage(
               val path = BookHtml.path(request.url.toString()) ?: return missing
               val type = book.mediaType(path)
               if (BookHtml.isChapterType(type)) {
-                // Text is styled in memory; a section too large for that is shown as it is.
+                // Text is styled in memory.
                 val text = book.readSection(path)
                 if (text != null) {
                   val styled = BookHtml.inject(text.toString(Charsets.UTF_8), currentCss)
                   return WebResourceResponse(type, "utf-8", ByteArrayInputStream(styled.toByteArray()))
                 }
+                // A section too large for that still needs the styles, or it would not be set out
+                // as pages: they are sent ahead of it, and it is read as plain HTML, which allows that.
+                val unstyled = book.open(path) ?: return missing
+                val styles = ByteArrayInputStream("<style>$currentCss</style>".toByteArray())
+                return WebResourceResponse("text/html", "utf-8", SequenceInputStream(styles, unstyled))
               }
               val stream = book.open(path) ?: return missing
               return WebResourceResponse(type, null, stream)
@@ -343,68 +358,34 @@ private fun BookPage(
             }
 
             override fun onPageFinished(view: WebView, url: String) {
-              val fraction = landing.floatValue
+              val position = landing.floatValue
               landing.floatValue = 0f
-              if (fraction <= 0f) return
-              // Wait until the text is laid out, or there is no height to scroll within yet.
-              view.postVisualStateCallback(
-                0,
-                object : WebView.VisualStateCallback() {
-                  override fun onComplete(requestId: Long) {
-                    val range = view.contentHeight * view.resources.displayMetrics.density - view.height
-                    if (range > 0) view.scrollTo(0, (range * fraction).toInt())
-                  }
-                },
-              )
+              // Wait until the text is laid out: until then there are no pages to choose between.
+              val pages = view as PagedWebView
+              pages.whenLaidOut { pages.land(position) }
             }
           }
-
-        setOnScrollChangeListener { view, _, scrollY, _, _ ->
-          val web = view as WebView
-          val range = web.contentHeight * web.resources.displayMetrics.density - web.height
-          currentOnScroll(if (range > 0) (scrollY / range).coerceIn(0f, 1f) else 0f)
-        }
-
-        // Tap zones: sides page through the text, the middle shows the controls.
-        val webView = this
-        val taps =
-          GestureDetector(
-            context,
-            object : GestureDetector.SimpleOnGestureListener() {
-              override fun onSingleTapUp(event: MotionEvent): Boolean {
-                // A tap on a link belongs to the link.
-                val hit = webView.hitTestResult.type
-                if (hit == WebView.HitTestResult.SRC_ANCHOR_TYPE || hit == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) return false
-                val x = event.x / webView.width.coerceAtLeast(1)
-                when {
-                  // pageDown/pageUp report false when there is nothing further to scroll to.
-                  x > 0.7f -> if (!webView.pageDown(false)) currentOnPastEnd()
-                  x < 0.3f -> if (!webView.pageUp(false)) currentOnPastStart()
-                  else -> currentOnCentreTap()
-                }
-                return false
-              }
-            },
-          )
-        setOnTouchListener { _, event ->
-          taps.onTouchEvent(event)
-          false
-        }
       }
     },
     update = { view ->
       view.setBackgroundColor(background.toArgb())
-      view.settings.textZoom = textZoom
+      if (view.settings.textZoom != textZoom) {
+        // A new text size re-flows the pages; once a section is showing, stay at the same place in it.
+        if (view.tag == null) view.settings.textZoom = textZoom else view.keepingPlace { view.settings.textZoom = textZoom }
+      }
       val target = book.chapters[section].path
       // A changed style means the same section has to be fetched again to pick it up.
       if (shown.value != target || view.tag != styleKey) {
         // Reloading the same section for a new style: come back to the same place in it.
-        if (shown.value == target && view.tag != null) {
-          val range = view.contentHeight * view.resources.displayMetrics.density - view.height
-          if (range > 0) landing.floatValue = (view.scrollY / range).coerceIn(0f, 1f)
-        }
+        if (shown.value == target && view.tag != null) landing.floatValue = view.fraction
         view.tag = styleKey
         shown.value = target
+        if (landing.floatValue > 0f) {
+          // The section opens on its first page; keep that out of sight until the right page is
+          // in place. The delay is only a safeguard against the view staying hidden.
+          view.alpha = 0f
+          view.postDelayed({ view.alpha = 1f }, 1500)
+        }
         view.loadUrl(BookHtml.url(target))
       }
     },

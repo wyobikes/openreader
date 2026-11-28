@@ -20,18 +20,29 @@ object BookHtml {
   }
 
   /**
-   * Reading styles laid over the book's own: comfortable margins and line height, pictures that
-   * fit the screen, and for dark mode, light text on a dark page whatever the book specifies.
+   * Reading styles laid over the book's own. The section is poured into columns exactly one
+   * screen wide and one screen tall, set side by side, so the reader can move across it a whole
+   * page at a time; this is done by layout alone, with no script. On top of that: comfortable
+   * margins and line length, pictures that fit a page, and for dark mode, light text on a dark
+   * page whatever the book specifies.
    */
   fun css(dark: Boolean, topInset: Int = 0, bottomInset: Int = 0): String {
-    // The page fills the whole screen in full-screen reading, so the text itself keeps clear of
-    // the camera cutout at the top and the gesture area at the bottom. Insets are in CSS pixels.
-    val top = "calc(1em + ${topInset.coerceAtLeast(0)}px)"
-    val bottom = "calc(4em + ${bottomInset.coerceAtLeast(0)}px)"
+    // A page fills the whole screen in full-screen reading, so the text itself keeps clear of
+    // the camera cutout at the top and the gesture area and page number at the bottom. All
+    // lengths are CSS pixels, so the page size does not depend on the book's own font sizes.
+    val top = 16 + topInset.coerceAtLeast(0)
+    val bottom = 40 + bottomInset.coerceAtLeast(0)
     val base =
-      "html{-webkit-text-size-adjust:100%}" +
-        "body{margin:0 auto!important;padding:$top 1.2em $bottom!important;max-width:42em;line-height:1.55;overflow-wrap:break-word}" +
-        "img,svg,video{max-width:100%!important;height:auto!important}" +
+      "html{-webkit-text-size-adjust:100%;box-sizing:border-box!important;width:auto!important;height:100vh!important;" +
+        "margin:0!important;padding:${top}px 0 ${bottom}px!important;" +
+        "column-width:100vw!important;column-gap:0!important;column-fill:auto!important}" +
+        // The side margins are on the body so that they repeat on every page; on a wide screen
+        // they grow to keep lines a readable length.
+        "body{margin:0!important;padding:0 max(20px,calc(50vw - 340px))!important;width:auto!important;max-width:none!important;" +
+        "height:auto!important;min-height:0!important;position:static!important;overflow:visible!important;columns:auto!important;" +
+        "line-height:1.55;overflow-wrap:break-word}" +
+        "img,svg,video{max-width:100%!important;max-height:calc(100vh - ${top + bottom}px)!important;height:auto!important;break-inside:avoid}" +
+        "h1,h2,h3,h4,h5,h6{break-after:avoid}" +
         "pre{white-space:pre-wrap}"
     return if (dark) {
       base +

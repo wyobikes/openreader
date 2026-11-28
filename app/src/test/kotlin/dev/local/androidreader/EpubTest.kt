@@ -273,11 +273,18 @@ class BookHtmlTest {
     assertTrue(dark.contains("#121212!important") && dark.contains("color:#e3e3e3!important"))
     assertFalse(light.contains("#121212"))
     assertTrue(light.contains("max-width:100%!important") && dark.contains("max-width:100%!important"))
-    // Full-screen reading: the text keeps clear of the camera cutout and the gesture bar.
+    // Full-screen reading: every page keeps clear of the camera cutout and the gesture bar, and
+    // a picture is never taller than what is left.
     val inset = dev.local.androidreader.epub.BookHtml.css(dark = false, topInset = 32, bottomInset = 16)
-    assertTrue(inset.contains("padding:calc(1em + 32px) 1.2em calc(4em + 16px)!important"))
-    assertTrue(light.contains("padding:calc(1em + 0px) 1.2em calc(4em + 0px)!important"))
-    assertTrue(dev.local.androidreader.epub.BookHtml.css(true, topInset = -5).contains("calc(1em + 0px)"))
+    assertTrue(inset.contains("padding:48px 0 56px!important") && inset.contains("max-height:calc(100vh - 104px)!important"))
+    assertTrue(light.contains("padding:16px 0 40px!important"))
+    assertTrue(dev.local.androidreader.epub.BookHtml.css(true, topInset = -5).contains("padding:16px 0 40px!important"))
+    // The section is set out as screen-sized pages side by side, in both colour schemes, whatever
+    // the book's own styles say about the size of the page.
+    for (css in listOf(light, dark)) {
+      assertTrue(css.contains("height:100vh!important") && css.contains("column-width:100vw!important") && css.contains("column-gap:0!important"))
+      assertTrue(css.contains("body{margin:0!important;padding:0 max(20px,calc(50vw - 340px))!important"))
+    }
     assertTrue(dev.local.androidreader.epub.BookHtml.isChapterType("application/xhtml+xml"))
     assertFalse(dev.local.androidreader.epub.BookHtml.isChapterType("image/png"))
   }
