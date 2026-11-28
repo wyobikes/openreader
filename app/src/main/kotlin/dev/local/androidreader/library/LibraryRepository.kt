@@ -37,12 +37,17 @@ data class Comic(val file: File, val state: ComicState) {
    * are books; moving an item by hand overrides that.
    */
   val isComic: Boolean
-    get() = state.onComicsShelf ?: file.extension.equals("cbz", ignoreCase = true)
+    get() = state.onComicsShelf ?: (file.extension.lowercase() in COMIC_EXTENSIONS)
 
   /** A text book (EPUB), as opposed to a comic or PDF made of page images. */
   val isBook: Boolean
     get() = file.extension.equals("epub", ignoreCase = true)
 }
+
+private val COMIC_EXTENSIONS = setOf("cbz", "cbr")
+
+/** The kinds of file the library shows. */
+private val LIBRARY_EXTENSIONS = COMIC_EXTENSIONS + setOf("pdf", "epub")
 
 /** Which colours the app uses. */
 enum class ThemeMode(val label: String) {
@@ -161,12 +166,18 @@ class LibraryRepository(
     }
   }
 
+  private var leftoversCleared = false
+
   /** Rescans the folder. Cheap enough to call after every import or delete. */
   @Synchronized
   fun refresh() {
     dir.mkdirs()
+    if (!leftoversCleared) {
+      leftoversCleared = true
+      Importer.removeLeftovers(dir)
+    }
     val files =
-      dir.listFiles { f -> f.isFile && f.extension.lowercase().let { it == "cbz" || it == "pdf" || it == "epub" } }.orEmpty()
+      dir.listFiles { f -> f.isFile && f.extension.lowercase() in LIBRARY_EXTENSIONS }.orEmpty()
     _comics.value =
       files
         .map { Comic(it, saved.comics[it.name] ?: ComicState()) }

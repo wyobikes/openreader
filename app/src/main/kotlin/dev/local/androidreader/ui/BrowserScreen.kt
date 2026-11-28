@@ -19,7 +19,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -33,12 +35,14 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import dev.local.androidreader.browser.BrowserEngineView
 import dev.local.androidreader.browser.BrowserState
 import dev.local.androidreader.browser.DownloadRequest
 import dev.local.androidreader.browser.ENGINE_LABEL
+import dev.local.androidreader.browser.HeldNavigation
 import dev.local.androidreader.ui.theme.ReaderTheme
 
 /** Address bar and navigation buttons around the engine view of the current build variant. */
@@ -92,17 +96,47 @@ fun BrowserContent(state: BrowserState, onDownload: (DownloadRequest) -> Unit, m
     }
 
     Text(
-      state.blocked?.let { "$ENGINE_LABEL · $it blocked on this page" } ?: ENGINE_LABEL,
+      state.blockerNote ?: state.blocked?.let { "$ENGINE_LABEL · $it blocked on this page" } ?: ENGINE_LABEL,
       style = MaterialTheme.typography.labelSmall,
-      color = MaterialTheme.colorScheme.onSurfaceVariant,
+      color = if (state.blockerNote != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
       modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
     )
+
+    state.held?.let { held ->
+      HeldNavigationBar(
+        held,
+        onOpen = {
+          state.held = null
+          state.controls?.openAnyway(held.url)
+        },
+        onDismiss = { state.held = null },
+      )
+    }
 
     if (LocalInspectionMode.current) {
       // Design-time previews cannot host a real browser engine.
       Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { Text("Web page") }
     } else {
       BrowserEngineView(state, onDownload, Modifier.fillMaxWidth().weight(1f))
+    }
+  }
+}
+
+/** Tells the reader that the page was stopped from leaving for another site, and lets them go there. */
+@Composable
+private fun HeldNavigationBar(held: HeldNavigation, onOpen: () -> Unit, onDismiss: () -> Unit) {
+  Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
+    Row(Modifier.padding(start = 12.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+      Text(
+        if (held.onAdList) "Stopped a jump to ${held.host}, which is on the ad list" else "This page tried to send you to ${held.host}",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSecondaryContainer,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.weight(1f),
+      )
+      TextButton(onClick = onOpen) { Text("Open anyway") }
+      IconButton(onClick = onDismiss) { Icon(Icons.Default.Close, contentDescription = "Dismiss") }
     }
   }
 }
@@ -117,6 +151,7 @@ fun BrowserContentPreview() {
         progress = 60
         canGoBack = true
         blocked = 14
+        held = HeldNavigation("https://ads.example/win", "ads.example", onAdList = false)
       }
     }
   ReaderTheme { BrowserContent(state, onDownload = {}) }

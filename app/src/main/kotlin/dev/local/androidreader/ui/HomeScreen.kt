@@ -22,6 +22,7 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.NavigationBar
@@ -115,6 +116,9 @@ fun HomeScreen(
 
   BackHandler(enabled = tab == Tab.BROWSE && browse.canGoUp) { browseViewModel.goUp() }
 
+  var showLog by rememberSaveable { mutableStateOf(false) }
+  if (showLog) DiagnosticLogDialog(app.library.dir, onDismiss = { showLog = false })
+
   // Leaving the Web tab discards the engine view, so remember the address to return to.
   var lastWebUrl by rememberSaveable { mutableStateOf(BrowserState.HOME_URL) }
   val browser = remember { BrowserState(lastWebUrl) }
@@ -127,7 +131,7 @@ fun HomeScreen(
       if (tab != Tab.WEB) {
         TopAppBar(
           title = { Text(if (tab == Tab.LIBRARY) "Open Reader" else tab.label) },
-          actions = { ThemeMenu(themeMode, onSelect = app.library::setTheme) },
+          actions = { ThemeMenu(themeMode, onSelect = app.library::setTheme, onShowLog = { showLog = true }) },
         )
       }
     },
@@ -240,11 +244,11 @@ fun HomeScreen(
   }
 }
 
-/** The settings button in the top bar: choose light, dark, or whatever the phone is set to. */
+/** The settings button in the top bar: choose light, dark, or the phone's setting, or open the diagnostic log. */
 @Composable
-private fun ThemeMenu(current: ThemeMode, onSelect: (ThemeMode) -> Unit) {
+private fun ThemeMenu(current: ThemeMode, onSelect: (ThemeMode) -> Unit, onShowLog: () -> Unit) {
   var open by remember { mutableStateOf(false) }
-  IconButton(onClick = { open = true }) { Icon(Icons.Default.Settings, contentDescription = "Appearance") }
+  IconButton(onClick = { open = true }) { Icon(Icons.Default.Settings, contentDescription = "Settings") }
   DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
     ThemeMode.entries.forEach { mode ->
       DropdownMenuItem(
@@ -256,6 +260,14 @@ private fun ThemeMenu(current: ThemeMode, onSelect: (ThemeMode) -> Unit) {
         },
       )
     }
+    HorizontalDivider()
+    DropdownMenuItem(
+      text = { Text("Diagnostic log") },
+      onClick = {
+        onShowLog()
+        open = false
+      },
+    )
   }
 }
 

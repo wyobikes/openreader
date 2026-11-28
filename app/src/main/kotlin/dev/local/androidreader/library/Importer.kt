@@ -1,18 +1,19 @@
 package dev.local.androidreader.library
 
-import com.github.junrar.Archive
+import dev.local.androidreader.diagnostics.DiagnosticLog
 import dev.local.androidreader.source.ComicFormat
 import java.io.File
 import java.io.FilterOutputStream
 import java.io.IOException
 import java.io.OutputStream
+import java.io.RandomAccessFile
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 /**
- * Turns a downloaded or picked file into readable library files: PDFs and CBZs are moved in,
- * CBRs are converted to CBZ, and archives that bundle several comics are unpacked.
+ * Turns a downloaded or picked file into readable library files: PDFs, EPUBs, CBZs and CBRs are
+ * moved in as they are, and archives that bundle several comics are unpacked.
  */
 object Importer {
   private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "avif", "heic")
@@ -96,13 +97,23 @@ object Importer {
   private fun import(file: File, libraryDir: File, displayName: String, depth: Int, budget: Budget): List<File> {
     libraryDir.mkdirs()
     val title = stripExtension(displayName)
+    val nested = if (depth > 0) " (from inside a bundle)" else ""
+    DiagnosticLog.log("import", "\"$displayName\"$nested arrived as ${DiagnosticLog.describe(file)}; ${DiagnosticLog.freeSpace(libraryDir)}")
     try {
-      return when (sniff(file)) {
-        ComicFormat.PDF -> listOf(moveInto(file, libraryDir, "$title.pdf"))
-        ComicFormat.ZIP -> importZip(file, libraryDir, title, depth, budget)
-        ComicFormat.CBR -> importRar(file, libraryDir, title, depth, budget)
-        else -> throw IOException("\"$displayName\" is not a CBZ, CBR, ZIP, PDF or EPUB file")
-      }
+      val added =
+        when (sniff(file)) {
+          ComicFormat.PDF -> listOf(moveInto(file, libraryDir, "$title.pdf"))
+          ComicFormat.ZIP -> importZip(file, libraryDir, title, depth, budget)
+          ComicFormat.CBR -> importRar(file, libraryDir, title, depth, budget)
+          else -> throw IOException("\"$displayName\" is not a CBZ, CBR, ZIP, PDF or EPUB file")
+        }
+      DiagnosticLog.log("import", "\"$displayName\"$nested added to the library as:\n" + added.joinToString("\n") { DiagnosticLog.describe(it) })
+      return added
+    } catch (e: Throwable) {
+      // Throwable, not Exception: running out of memory while unpacking is an Error, and it must
+      // show up in the log like any other failure.
+      DiagnosticLog.error("import", "\"$displayName\"$nested could not be imported", e)
+      throw e
     } finally {
       file.delete()
     }
@@ -117,6 +128,7 @@ object Importer {
           val names = zip.entries().asSequence().filter { !it.isDirectory }.map { it.name }.toList()
           budget.checkEntries(names.size)
           val bundledNames = names.filter(::isComicFile)
+          DiagnosticLog.log("import", "\"$title\" is a ZIP with ${names.size} files: ${names.count(::isImage)} page images, ${bundledNames.size} comics inside")
           // An EPUB is itself a zip; this file is what marks one.
           if (names.any { it == "META-INF/container.xml" }) {
             isEpub = true
@@ -143,51 +155,72 @@ object Importer {
     return listOf(moveInto(file, libraryDir, "$title.cbz"))
   }
 
+  /**
+   * A RAR of page images is kept exactly as it is and read in place, like any other reader does.
+   * Only two kinds are unpacked: a RAR that bundles several comics, and a "solid" RAR, whose pages
+   * cannot be reached out of order and which is therefore rewritten once as a CBZ.
+   */
   private fun importRar(file: File, libraryDir: File, title: String, depth: Int, budget: Budget): List<File> {
     val bundled = ArrayList<Pair<File, String>>()
-    var target: File? = null
+    var converted: File? = null
     try {
-      Archive(file).use { rar ->
-        val headers = rar.fileHeaders.filter { !it.isDirectory }
-        budget.checkEntries(headers.size)
-        val bundledHeaders = headers.filter { isComicFile(it.fileName.replace('\\', '/')) }
-        if (bundledHeaders.isNotEmpty() && depth == 0) {
-          for (header in bundledHeaders) {
+      RarFiles.open(file).use { rar ->
+        if (rar.isPasswordProtected) throw IOException("\"$title\" is password protected")
+        val entries = rar.entries
+        budget.checkEntries(entries.size)
+        val bundledEntries = entries.filter { isComicFile(it.name) }
+        val pages = entries.filter { isImage(it.name) }
+        val inAnyOrder = rar.readsInAnyOrder
+        DiagnosticLog.log(
+          "import",
+          "\"$title\" is a RAR (version ${RarInfo.read(file)?.version ?: "unknown"}, read with ${rar.reader}) with ${entries.size} files: " +
+            "${pages.size} page images, ${bundledEntries.size} comics inside, " +
+            if (inAnyOrder) "pages readable in any order" else "solid, so pages only readable in sequence",
+        )
+        if (bundledEntries.isNotEmpty() && depth == 0) {
+          for (entry in bundledEntries) {
             val temp = File.createTempFile("bundle", ".tmp", libraryDir)
-            bundled.add(temp to header.fileName.replace('\\', '/').substringAfterLast('/'))
-            budget.limit(temp.outputStream()).use { rar.extractFile(header, it) }
+            bundled.add(temp to entry.name.substringAfterLast('/'))
+            budget.limit(temp.outputStream()).use { rar.copy(entry, it) }
           }
+        } else if (pages.isEmpty()) {
+          throw IOException("\"$title\" contains no comic pages")
+        } else if (inAnyOrder) {
+          // Unpack one page now, so a file the app cannot read is refused here with a reason
+          // instead of failing later in the reader.
+          rar.bytes(pages.minWithOrNull(compareBy(NaturalOrder) { it.name })!!)
         } else {
-          val pages = headers.filter { isImage(it.fileName.replace('\\', '/')) }
-          if (pages.isEmpty()) throw IOException("\"$title\" contains no comic pages")
-          val out = uniqueFile(libraryDir, "$title.cbz")
-          target = out
-          ZipOutputStream(out.outputStream().buffered()).use { zip ->
-            // Pages are already compressed images; storing them is faster and no larger.
-            zip.setLevel(0)
-            val used = HashSet<String>()
-            for (header in pages) {
-              var name = header.fileName.replace('\\', '/').trimStart('/')
-              if (name.split('/').any { it == ".." }) name = name.substringAfterLast('/')
-              if (!used.add(name)) continue
-              zip.putNextEntry(ZipEntry(name))
-              // Each page counts against the ceilings; closing the limiter must not close the zip.
-              val page = budget.limit(object : FilterOutputStream(zip) { override fun close() = Unit })
-              rar.extractFile(header, page)
-              page.flush()
-              zip.closeEntry()
+          converted =
+            writeInto(libraryDir, "$title.cbz") { out ->
+              ZipOutputStream(out.outputStream().buffered()).use { zip ->
+                // Pages are already compressed images; storing them is faster and no larger.
+                zip.setLevel(0)
+                val used = HashSet<String>()
+                // In archive order, which is the only order a solid archive can be read in.
+                for (entry in pages) {
+                  var name = entry.name.trimStart('/')
+                  if (name.split('/').any { it == ".." }) name = name.substringAfterLast('/')
+                  if (!used.add(name)) continue
+                  zip.putNextEntry(ZipEntry(name))
+                  // Each page counts against the ceilings; closing the limiter must not close the zip.
+                  val page = budget.limit(object : FilterOutputStream(zip) { override fun close() = Unit })
+                  rar.copy(entry, page)
+                  page.flush()
+                  zip.closeEntry()
+                }
+              }
             }
-          }
         }
       }
     } catch (e: Exception) {
-      target?.delete()
+      converted?.delete()
       bundled.forEach { it.first.delete() }
       if (e is IOException) throw e
-      // junrar reports unsupported archives (notably RAR5) with its own exception types.
-      throw IOException("Could not read RAR archive \"$title\" (${e.javaClass.simpleName}); RAR5 is not supported", e)
+      throw IOException("Could not read RAR archive \"$title\" (${e.javaClass.simpleName})", e)
     }
-    return target?.let(::listOf) ?: importBundle(bundled, libraryDir, budget)
+    converted?.let { return listOf(it) }
+    if (bundled.isNotEmpty()) return importBundle(bundled, libraryDir, budget)
+    return listOf(moveInto(file, libraryDir, "$title.cbr"))
   }
 
   private fun importBundle(parts: List<Pair<File, String>>, libraryDir: File, budget: Budget): List<File> {
@@ -206,12 +239,59 @@ object Importer {
     return results
   }
 
+  /**
+   * Puts a complete file into the library. A rename is instant; where that is not possible (the
+   * download folder and the library are on different storage) the file is copied, and the copy
+   * gets its real name only once it is whole.
+   */
   private fun moveInto(file: File, dir: File, name: String): File {
-    val dest = uniqueFile(dir, name)
-    if (!file.renameTo(dest)) {
-      file.copyTo(dest, overwrite = true)
+    synchronized(this) {
+      val dest = uniqueFile(dir, name)
+      if (file.renameTo(dest)) return dest
     }
-    return dest
+    return writeInto(dir, name) { temp -> file.copyTo(temp, overwrite = true) }
+  }
+
+  /**
+   * Creates a library file called [name] from whatever [write] puts in the file it is handed.
+   *
+   * The file is written under a temporary name, which the library does not show, and is renamed
+   * only when it is complete and on disk. If the app is stopped part-way, or [write] fails, the
+   * library is left without the file instead of with a damaged one.
+   */
+  internal fun writeInto(dir: File, name: String, write: (File) -> Unit): File {
+    val temp = File.createTempFile(TEMP_PREFIX, TEMP_SUFFIX, dir)
+    try {
+      write(temp)
+      // Make sure the contents have reached storage before the name says the file is finished.
+      RandomAccessFile(temp, "rw").use { it.fd.sync() }
+      // Two imports finishing together must not pick the same free name.
+      synchronized(this) {
+        val dest = uniqueFile(dir, name)
+        if (!temp.renameTo(dest)) throw IOException("Could not save \"$name\" to the library")
+        return dest
+      }
+    } finally {
+      temp.delete()
+    }
+  }
+
+  private const val TEMP_PREFIX = "importing"
+  private const val TEMP_SUFFIX = ".tmp"
+
+  /**
+   * Deletes temporary files that an interrupted import or conversion left in [dir]. Only files
+   * untouched for [olderThanMillis] go, so one that is being written right now is left alone.
+   * Returns the names removed.
+   */
+  fun removeLeftovers(dir: File, olderThanMillis: Long = 24L * 60 * 60 * 1000, now: Long = System.currentTimeMillis()): List<String> {
+    val removed =
+      dir.listFiles { f -> f.isFile && f.name.endsWith(TEMP_SUFFIX) && now - f.lastModified() > olderThanMillis }
+        .orEmpty()
+        .filter { it.delete() }
+        .map { it.name }
+    if (removed.isNotEmpty()) DiagnosticLog.log("import", "Removed ${removed.size} leftover temporary files from interrupted imports")
+    return removed
   }
 
   /** A safe library title: extension removed, characters that are illegal in file names dropped. */

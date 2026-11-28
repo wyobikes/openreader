@@ -1,5 +1,6 @@
 package dev.local.androidreader.download
 
+import dev.local.androidreader.diagnostics.DiagnosticLog
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -33,6 +34,13 @@ class Downloader(private val client: OkHttpClient) {
           .apply { if (existing > 0) header("Range", "bytes=$existing-") }
           .build()
       client.newCall(request).execute().use { response ->
+        // The address the answer finally came from, after any redirects.
+        val host = response.request.url.host
+        DiagnosticLog.log(
+          "download",
+          "$host answered HTTP ${response.code}, type ${response.header("Content-Type")}, " +
+            "length ${response.body.contentLength()}, asked to resume from byte $existing",
+        )
         if (response.code == 416 && existing > 0) {
           // The partial file no longer matches what the server has; start over.
           part.delete()
@@ -63,6 +71,7 @@ class Downloader(private val client: OkHttpClient) {
         }
         if (total != null && done < total) throw IOException("Connection closed after $done of $total bytes")
         onProgress(done, total ?: done)
+        DiagnosticLog.log("download", "$host: received $done bytes in all (expected ${total ?: "unknown"}), resumed=$resumed")
         dest.delete()
         if (!part.renameTo(dest)) throw IOException("Could not move download into place")
         return Result(dest, fileNameFromContentDisposition(response.header("Content-Disposition")))

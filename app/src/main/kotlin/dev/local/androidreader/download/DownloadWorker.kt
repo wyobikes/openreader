@@ -18,6 +18,7 @@ import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
 import dev.local.androidreader.ReaderApp
+import dev.local.androidreader.diagnostics.DiagnosticLog
 import dev.local.androidreader.epub.PdfToEpub
 import dev.local.androidreader.library.Importer
 import dev.local.androidreader.library.SecretSealer
@@ -169,6 +170,7 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
             ?: result.suggestedName
             ?: Downloader.fileNameFromUrl(url)
             ?: OpdsSource.safeName(title)
+        DiagnosticLog.log("download", "\"${DiagnosticLog.label(title)}\" finished downloading, importing as \"$name\" (attempt ${runAttemptCount + 1})")
         val added = Importer.import(result.file, app.library.dir, name)
         // Optional: give each downloaded PDF an EPUB copy made from its text. The PDF is kept,
         // and a PDF that cannot be converted (a scan, say) is not treated as a failed download.
@@ -191,11 +193,17 @@ class DownloadWorker(context: Context, params: WorkerParameters) : CoroutineWork
     } catch (e: CancellationException) {
       throw e
     } catch (e: IOException) {
+      DiagnosticLog.error("download", "\"${DiagnosticLog.label(title)}\" from ${DiagnosticLog.host(url)} failed on attempt ${runAttemptCount + 1}, after download=$downloaded", e)
       // Network trouble is worth retrying (the partial file is kept); bad content is not.
       val permanent = downloaded || Regex("HTTP 4\\d\\d").containsMatchIn(e.message.orEmpty())
       if (permanent || runAttemptCount >= 5) fail(e.message ?: "Download failed") else Result.retry()
     } catch (e: Exception) {
+      DiagnosticLog.error("download", "\"${DiagnosticLog.label(title)}\" from ${DiagnosticLog.host(url)} failed unexpectedly", e)
       fail(e.message ?: e.javaClass.simpleName)
+    } catch (e: OutOfMemoryError) {
+      // Left uncaught, this ends the job with no explanation at all.
+      DiagnosticLog.error("download", "\"${DiagnosticLog.label(title)}\" needed more memory than the app is allowed", e)
+      fail("This file needs more memory to unpack than the app is allowed to use")
     }
   }
 

@@ -81,6 +81,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import dev.local.androidreader.ReaderApp
+import dev.local.androidreader.diagnostics.DiagnosticLog
 import dev.local.androidreader.reader.PageSource
 import dev.local.androidreader.reader.ZoomMath
 import dev.local.androidreader.source.KomgaSource
@@ -91,6 +92,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.IOException
+import java.util.zip.ZipException
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.roundToInt
 
@@ -144,12 +146,20 @@ fun ReaderScreen(target: ReaderTarget, onBack: () -> Unit) {
       value =
         try {
           val pages = open(target, app)
+          DiagnosticLog.log("reader", "Opened \"${target.title}\": ${pages.pageCount} pages")
           if (pages.pageCount == 0) ReaderState.Failed("This comic has no readable pages") else ReaderState.Ready(pages)
         } catch (e: CancellationException) {
           throw e
         } catch (e: Exception) {
+          val what = if (target is ReaderTarget.Local) DiagnosticLog.describe(File(target.path)) else "an online book"
+          DiagnosticLog.error("reader", "Could not open $what", e)
           ReaderState.Failed(
-            if (target is ReaderTarget.Online) ServerCheck.describe(e, "a Komga server") else e.message ?: "Could not open this file"
+            when {
+              target is ReaderTarget.Online -> ServerCheck.describe(e, "a Komga server")
+              // A comic whose import was cut off before this version could be left half-written.
+              e is ZipException -> "This file is incomplete or damaged. Delete it from the library and download it again."
+              else -> e.message ?: "Could not open this file"
+            }
           )
         }
     }

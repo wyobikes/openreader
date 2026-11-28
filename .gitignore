@@ -40,3 +40,6 @@ google-services.json
 
 # App data copied off a device for debugging (contains saved server sign-ins)
 library.json
+
+# Rust build output
+/native/*/target/

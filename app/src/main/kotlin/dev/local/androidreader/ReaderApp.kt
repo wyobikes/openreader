@@ -1,10 +1,13 @@
 package dev.local.androidreader
 
 import android.app.Application
+import android.os.Build
+import dev.local.androidreader.diagnostics.DiagnosticLog
 import dev.local.androidreader.download.DownloadQueue
 import dev.local.androidreader.download.Downloader
 import dev.local.androidreader.library.KeystoreSecretBox
 import dev.local.androidreader.library.LibraryRepository
+import dev.local.androidreader.library.NativeArchive
 import dev.local.androidreader.library.SecretBox
 import dev.local.androidreader.library.SecretSealer
 import dev.local.androidreader.source.ComicSource
@@ -18,6 +21,23 @@ import java.util.concurrent.TimeUnit
 
 /** Holds the app's long-lived objects; screens reach them through the application context. */
 class ReaderApp : Application() {
+  override fun onCreate() {
+    super.onCreate()
+    DiagnosticLog.start(File(filesDir, "diagnostics.log"))
+    val version = runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull()
+    DiagnosticLog.log(
+      "app",
+      "Open Reader $version ($packageName) started on Android ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT}), ${Build.MANUFACTURER} ${Build.MODEL}; " +
+        "RAR files are read with ${NativeArchive.version ?: "junrar only (libarchive is not available on this device)"}",
+    )
+    // A crash is the one thing the user cannot describe afterwards, so note it before the app dies.
+    val previous = Thread.getDefaultUncaughtExceptionHandler()
+    Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+      DiagnosticLog.error("crash", "The app stopped unexpectedly on thread ${thread.name}", error)
+      previous?.uncaughtException(thread, error)
+    }
+  }
+
   val httpClient: OkHttpClient by lazy {
     OkHttpClient.Builder()
       .connectTimeout(20, TimeUnit.SECONDS)

@@ -1,0 +1,28 @@
+# The bridge between Open Reader (Kotlin) and Brave's ad-block engine (Rust).
+# Built for Android by the app's Gradle build, and for this computer so the tests can run.
+[package]
+name = "adblock-bridge"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+name = "adblock_bridge"
+crate-type = ["cdylib"]
+
+[dependencies]
+# Pinned exactly: a saved engine is only read back by the version that wrote it.
+# "single-thread" is left out on purpose, so one engine can be asked from several threads.
+adblock = { version = "=0.13.6", default-features = false, features = ["embedded-domain-resolver", "full-regex-handling"] }
+jni = "0.21"
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+# Panics must unwind so the bridge can catch them: a fault in the engine should turn
+# into "not blocked", never into the whole app closing.
+panic = "unwind"

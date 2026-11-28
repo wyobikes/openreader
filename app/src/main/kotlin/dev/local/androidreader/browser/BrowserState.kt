@@ -21,7 +21,13 @@ interface BrowserControls {
   fun reload()
 
   fun stop()
+
+  /** Goes to an address the engine had held back, and stops holding that site back. */
+  fun openAnyway(url: String) = load(url)
 }
+
+/** A jump to another site that the engine stopped, kept so the reader can choose to make it. */
+data class HeldNavigation(val url: String, val host: String, val onAdList: Boolean)
 
 /** Page state shared between the address bar and whichever engine is compiled in. */
 @Stable
@@ -35,6 +41,12 @@ class BrowserState(initialUrl: String = HOME_URL) {
 
   /** Requests blocked on the current page; null when the engine cannot count them. */
   var blocked by mutableStateOf<Int?>(null)
+
+  /** The most recent jump to another site that was stopped on this page, if any. */
+  var held by mutableStateOf<HeldNavigation?>(null)
+
+  /** Something the reader should know about ad blocking, such as the lists not being there yet. */
+  var blockerNote by mutableStateOf<String?>(null)
 
   var controls: BrowserControls? = null
 
